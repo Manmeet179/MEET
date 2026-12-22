@@ -6689,6 +6689,17 @@ def app():
                                 cell.fill = header_fill
                                 cell.border = cell_border
                                 cell.alignment = Alignment(vertical="center", horizontal="center")
+                            # Bold, clearly visible borders around every data-table cell.
+                            bold_side = Side(style="medium", color="64748B")
+                            bold_table_border = Border(
+                                left=bold_side, right=bold_side,
+                                top=bold_side, bottom=bold_side
+                            )
+                            for row in ws.iter_rows(min_row=2, max_row=ws.max_row,
+                                                    min_col=1, max_col=ws.max_column):
+                                for cell in row:
+                                    cell.border = bold_table_border
+                                    cell.alignment = Alignment(vertical="center")
                             main_headers = {str(c.value).strip().lower(): c.column for c in ws[1] if c.value is not None}
                             color_getters = {"name": get_name_color, "payment_status": get_payment_color,
                                              "shift": get_shift_color, "day": get_day_color}
@@ -6744,31 +6755,36 @@ def app():
                                            if tiffin_col and isinstance(ws.cell(r, tiffin_col).value, (int, float))
                                            and ws.cell(r, tiffin_col).value > 0]
                             if tiffin_col and person_rows:
-                                # Build contiguous chart source cells, skipping zero-count people.
-                                chart_start = total_row + 2
-                                ws.cell(chart_start, 1, "Chart Data")
-                                ws.cell(chart_start, 1).font = Font(bold=True, color="64748B")
-                                ws.cell(chart_start + 1, 1, "Name")
-                                ws.cell(chart_start + 1, 2, "Tiffin")
-                                for idx, source_row in enumerate(person_rows, start=chart_start + 2):
-                                    ws.cell(idx, 1, ws.cell(source_row, name_col).value)
-                                    ws.cell(idx, 2, ws.cell(source_row, tiffin_col).value)
+                                # Chart helper data is stored in hidden columns so no
+                                # extra "Chart Data" table is visible to the user.
+                                chart_start = 2
+                                helper_name_col, helper_value_col = 27, 28  # AA, AB
+                                ws.cell(chart_start, helper_name_col, "Name")
+                                ws.cell(chart_start, helper_value_col, "Tiffin")
+                                for idx, source_row in enumerate(person_rows, start=chart_start + 1):
+                                    ws.cell(idx, helper_name_col, ws.cell(source_row, name_col).value)
+                                    ws.cell(idx, helper_value_col, ws.cell(source_row, tiffin_col).value)
+                                ws.column_dimensions["AA"].hidden = True
+                                ws.column_dimensions["AB"].hidden = True
+
                                 chart = PieChart()
-                                chart.title = "Tiffin Orders by User"
+                                chart.title = None
                                 chart.style = 10
                                 chart.height = 10
                                 chart.width = 16
                                 chart.varyColors = True
-                                data = Reference(ws, min_col=2, min_row=chart_start + 1,
-                                                 max_row=chart_start + 1 + len(person_rows))
-                                labels = Reference(ws, min_col=1, min_row=chart_start + 2,
-                                                   max_row=chart_start + 1 + len(person_rows))
+                                data = Reference(ws, min_col=helper_value_col, min_row=chart_start,
+                                                 max_row=chart_start + len(person_rows))
+                                labels = Reference(ws, min_col=helper_name_col, min_row=chart_start + 1,
+                                                   max_row=chart_start + len(person_rows))
                                 chart.add_data(data, titles_from_data=True)
                                 chart.set_categories(labels)
                                 chart.dataLabels = DataLabelList()
                                 chart.dataLabels.showPercent = True
                                 chart.dataLabels.showCatName = True
+                                chart.dataLabels.showVal = False
                                 chart.dataLabels.showLeaderLines = True
+                                chart.dataLabels.showSerName = False
                                 points = []
                                 for idx, source_row in enumerate(person_rows):
                                     person = ws.cell(source_row, name_col).value
