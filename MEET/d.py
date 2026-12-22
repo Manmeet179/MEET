@@ -445,7 +445,7 @@ get_db.clear = _connect_db.clear
 # DATABASE STATUS CHECK
 # Checks only every 15 seconds
 # ==========================
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=2, show_spinner=False)
 def check_db_connection():
     try:
         conn = get_db()
@@ -3547,45 +3547,47 @@ def database_settings_page():
     st.divider()
 
     # =========================================================
-    # GLOBAL BILLING RATES
+    # GLOBAL BILLING RATES (DB-DEPENDENT, OPTIONAL WHILE OFFLINE)
     # =========================================================
 
-    current_tiffin_rate, current_roti_rate = get_billing_rates()
-
     st.subheader("💰 Global Billing Rates")
+    try:
+        current_tiffin_rate, current_roti_rate = get_billing_rates()
 
-    rate_col1, rate_col2 = st.columns(2)
+        rate_col1, rate_col2 = st.columns(2)
 
-    with rate_col1:
-        new_tiffin_rate = st.number_input(
-            "🍱 Tiffin Rate (₹)",
-            min_value=0.0,
-            value=float(current_tiffin_rate),
-            step=1.0,
-            key="global_tiffin_rate"
+        with rate_col1:
+            new_tiffin_rate = st.number_input(
+                "🍱 Tiffin Rate (₹)",
+                min_value=0.0,
+                value=float(current_tiffin_rate),
+                step=1.0,
+                key="global_tiffin_rate"
+            )
+
+        with rate_col2:
+            new_roti_rate = st.number_input(
+                "🫓 Roti Rate (₹)",
+                min_value=0.0,
+                value=float(current_roti_rate),
+                step=1.0,
+                key="global_roti_rate"
+            )
+
+        if st.button("💾 Save Billing Rates", use_container_width=True, key="save_global_billing_rates"):
+            if new_tiffin_rate <= 0 or new_roti_rate <= 0:
+                st.error("⚠️ Rates must be greater than 0.")
+            else:
+                save_billing_rates(new_tiffin_rate, new_roti_rate)
+                st.success("✅ Global billing rates updated successfully.")
+                st.rerun()
+
+        st.caption(
+            f"Current rates: Tiffin ₹{current_tiffin_rate:g} • Roti ₹{current_roti_rate:g}. "
+            "These rates are used throughout LUNCHLOGIX."
         )
-
-    with rate_col2:
-        new_roti_rate = st.number_input(
-            "🫓 Roti Rate (₹)",
-            min_value=0.0,
-            value=float(current_roti_rate),
-            step=1.0,
-            key="global_roti_rate"
-        )
-
-    if st.button("💾 Save Billing Rates", use_container_width=True, key="save_global_billing_rates"):
-        if new_tiffin_rate <= 0 or new_roti_rate <= 0:
-            st.error("⚠️ Rates must be greater than 0.")
-        else:
-            save_billing_rates(new_tiffin_rate, new_roti_rate)
-            st.success("✅ Global billing rates updated successfully.")
-            st.rerun()
-
-    st.caption(
-        f"Current rates: Tiffin ₹{current_tiffin_rate:g} • Roti ₹{current_roti_rate:g}. "
-        "These rates are used throughout LUNCHLOGIX."
-    )
+    except (psycopg2.Error, OSError, RuntimeError):
+        st.warning("🔴 Database is power off. Billing-rate settings are unavailable until the database is started.")
 
     st.divider()
 
@@ -5746,8 +5748,8 @@ def app():
         [data-testid="stAppViewContainer"] * {background-image:none !important;}
         </style>""", unsafe_allow_html=True)
 
-    # Load billing rates once per app run so every page can safely use them.
-    tiffin_rate, roti_rate = get_billing_rates()
+    # Do not access PostgreSQL globally here. Pages that need DB data handle
+    # an unavailable database locally, while navigation/settings stay usable.
 
     # Sidebar navigation is created outside app(); read its selected item from session state.
     menu = st.session_state.get("active_menu", "Smart Home")
@@ -6774,21 +6776,27 @@ def app():
                 # -------------------- Delete --------------------
 
     elif menu == "Settings":
-        smart_settings_page()
-        st.divider()
+        # Keep the DB power controls reachable even if PostgreSQL is offline.
         if st.button("🛠️ Open Advanced Database Control", key="open_advanced_db_control", use_container_width=True):
             st.session_state["show_advanced_db_control"] = not st.session_state.get("show_advanced_db_control", False)
+
         if st.session_state.get("show_advanced_db_control", False):
-            st.caption("Advanced controls load only when opened. Database status is checked only when requested or during a start/stop operation.")
+            st.caption("Database power controls remain available while PostgreSQL is offline.")
             database_settings_page()
+
+        st.divider()
+        try:
+            smart_settings_page()
+        except (psycopg2.Error, OSError, RuntimeError):
+            st.warning("🔴 Database is power off. Database-backed settings are temporarily unavailable. Use Advanced Database Control above to start it.")
 
 
 if __name__ == "__main__":
     try:
         app()
 
-    except psycopg2.OperationalError:
-        st.error("🔴 Database is currently offline.")
+    except (psycopg2.OperationalError, psycopg2.InterfaceError, psycopg2.DatabaseError):
+        st.error("🔴 Database is power off. This page needs the database, so its DB operation was not completed. Other pages and navigation remain available.")
 
     except FileNotFoundError:
         st.error("📂 Required file is missing.")
