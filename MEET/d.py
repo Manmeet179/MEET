@@ -6735,8 +6735,8 @@ def app():
                                         except (TypeError, ValueError):
                                             pass
                                     cell = ws.cell(ri, ci, value)
-                                    cell.border = cell_border
-                                    cell.alignment = Alignment(vertical="center")
+                                    cell.border = bold_table_border
+                                    cell.alignment = Alignment(vertical="center", horizontal="center")
                                     if is_total:
                                         cell.font = Font(bold=True, color="6B21A8")
                                         cell.fill = total_fill
@@ -6744,59 +6744,86 @@ def app():
                                         rgb = _excel_rgb(get_name_color(value))
                                         cell.font = Font(bold=True, color=rgb or "1F2937")
 
-                            # Circular pie chart sourced from the embedded summary rows.
+                            # Circular pie chart sourced from hidden helper cells.
+                            # Labels show ONLY category + percentage (e.g. "YASH 26%").
                             name_col = 1
-                            tiffin_col = next((i + 1 for i, h in enumerate(summary_headers)
-                                               if str(h).strip().lower() in ("total tiffin", "total_tiffin")), None)
-                            total_row = next((r for r in range(summary_data_start, summary_data_start + len(summary_df))
-                                              if str(ws.cell(r, name_col).value).strip().upper() == "TOTAL"),
-                                             summary_data_start + len(summary_df))
-                            person_rows = [r for r in range(summary_data_start, total_row)
-                                           if tiffin_col and isinstance(ws.cell(r, tiffin_col).value, (int, float))
-                                           and ws.cell(r, tiffin_col).value > 0]
-                            if tiffin_col and person_rows:
-                                # Chart helper data is stored in hidden columns so no
-                                # extra "Chart Data" table is visible to the user.
-                                chart_start = 2
+                            tiffin_col = next(
+                                (i + 1 for i, h in enumerate(summary_headers)
+                                 if str(h).strip().lower() in ("total tiffin", "total_tiffin")),
+                                None
+                            )
+                            total_row = next(
+                                (r for r in range(summary_data_start, summary_data_start + len(summary_df))
+                                 if str(ws.cell(r, name_col).value).strip().upper() == "TOTAL"),
+                                summary_data_start + len(summary_df)
+                            )
+                            person_rows = []
+                            if tiffin_col:
+                                for r in range(summary_data_start, total_row):
+                                    person_name = ws.cell(r, name_col).value
+                                    raw_value = ws.cell(r, tiffin_col).value
+                                    try:
+                                        numeric_value = float(raw_value)
+                                    except (TypeError, ValueError):
+                                        continue
+                                    if person_name and str(person_name).strip().upper() != "TOTAL" and numeric_value > 0:
+                                        person_rows.append((str(person_name).strip(), numeric_value))
+
+                            if person_rows:
                                 helper_name_col, helper_value_col = 27, 28  # AA, AB
-                                ws.cell(chart_start, helper_name_col, "Name")
-                                ws.cell(chart_start, helper_value_col, "Tiffin")
-                                for idx, source_row in enumerate(person_rows, start=chart_start + 1):
-                                    ws.cell(idx, helper_name_col, ws.cell(source_row, name_col).value)
-                                    ws.cell(idx, helper_value_col, ws.cell(source_row, tiffin_col).value)
+                                helper_header_row = 1
+                                ws.cell(helper_header_row, helper_name_col, "Name")
+                                ws.cell(helper_header_row, helper_value_col, "Tiffin")
+                                for idx, (person_name, numeric_value) in enumerate(person_rows, start=2):
+                                    ws.cell(idx, helper_name_col, person_name)
+                                    ws.cell(idx, helper_value_col, numeric_value)
+
+                                # Keep chart source data in this worksheet but invisible.
                                 ws.column_dimensions["AA"].hidden = True
                                 ws.column_dimensions["AB"].hidden = True
 
                                 chart = PieChart()
                                 chart.title = None
+                                chart.legend = None
                                 chart.style = 10
-                                chart.height = 10
-                                chart.width = 16
+                                chart.height = 9
+                                chart.width = 14
                                 chart.varyColors = True
-                                data = Reference(ws, min_col=helper_value_col, min_row=chart_start,
-                                                 max_row=chart_start + len(person_rows))
-                                labels = Reference(ws, min_col=helper_name_col, min_row=chart_start + 1,
-                                                   max_row=chart_start + len(person_rows))
+                                chart.firstSliceAng = 270
+
+                                data = Reference(
+                                    ws, min_col=helper_value_col,
+                                    min_row=helper_header_row,
+                                    max_row=helper_header_row + len(person_rows)
+                                )
+                                labels = Reference(
+                                    ws, min_col=helper_name_col,
+                                    min_row=helper_header_row + 1,
+                                    max_row=helper_header_row + len(person_rows)
+                                )
                                 chart.add_data(data, titles_from_data=True)
                                 chart.set_categories(labels)
+
                                 chart.dataLabels = DataLabelList()
-                                chart.dataLabels.showPercent = True
                                 chart.dataLabels.showCatName = True
+                                chart.dataLabels.showPercent = True
                                 chart.dataLabels.showVal = False
-                                chart.dataLabels.showLeaderLines = True
                                 chart.dataLabels.showSerName = False
+                                chart.dataLabels.showLeaderLines = True
+                                chart.dataLabels.showLegendKey = False
+
+                                # Apply exactly the same per-person colours as the app.
                                 points = []
-                                for idx, source_row in enumerate(person_rows):
-                                    person = ws.cell(source_row, name_col).value
-                                    rgb = _excel_rgb(get_name_color(person)) or "8B5CF6"
-                                    point = DataPoint(idx=idx)
-                                    point.graphicalProperties = GraphicalProperties(solidFill=rgb)
-                                    points.append(point)
+                                for idx, (person_name, _) in enumerate(person_rows):
+                                    rgb = _excel_rgb(get_name_color(person_name)) or "8B5CF6"
+                                    points.append(DataPoint(
+                                        idx=idx,
+                                        spPr=GraphicalProperties(solidFill=rgb)
+                                    ))
                                 if chart.series:
                                     chart.series[0].data_points = points
+
                                 ws.add_chart(chart, f"H{title_row}")
-                                # Keep helper data available for chart calculations but out of sight.
-                                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 12, 18)
 
                             # Fit columns to content without making them excessively wide.
                             for col_cells in ws.columns:
