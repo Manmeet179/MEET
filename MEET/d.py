@@ -6757,6 +6757,60 @@ def app():
                                         cell.fill = total_fill
                                         cell.border = cell_border
 
+                            # Professional Summary table styling: apply the same per-person
+                            # name font colors as the Streamlit summary table, plus borders
+                            # and readable alignment to every summary cell.
+                            for row in summary_ws.iter_rows(min_row=1):
+                                for cell in row:
+                                    cell.border = cell_border
+                                    cell.alignment = Alignment(vertical="center", horizontal="left")
+                            summary_ws.row_dimensions[1].height = 24
+                            for row_idx in range(2, summary_ws.max_row + 1):
+                                summary_ws.row_dimensions[row_idx].height = 21
+
+                            # Add a real Excel pie chart (round/circular), using the same
+                            # individual name colors as the app. Exclude the TOTAL row.
+                            from openpyxl.chart import PieChart, Reference
+                            from openpyxl.chart.label import DataLabelList
+                            from openpyxl.chart.series import DataPoint
+                            from openpyxl.chart.shapes import GraphicalProperties
+
+                            name_col = next((c.column for c in summary_ws[1]
+                                             if str(c.value).strip().lower() == "name"), None)
+                            tiffin_col = next((c.column for c in summary_ws[1]
+                                               if str(c.value).strip().lower() in ("total tiffin", "total_tiffin")), None)
+                            total_row_idx = next((r for r in range(2, summary_ws.max_row + 1)
+                                                  if str(summary_ws.cell(r, name_col).value).strip().upper() == "TOTAL"),
+                                                 summary_ws.max_row + 1) if name_col else summary_ws.max_row + 1
+                            last_person_row = total_row_idx - 1
+
+                            if name_col and tiffin_col and last_person_row >= 2:
+                                pie = PieChart()
+                                pie.title = "Tiffin Orders by User"
+                                pie.style = 10
+                                pie.height = 10
+                                pie.width = 16
+                                pie.varyColors = True
+                                data = Reference(summary_ws, min_col=tiffin_col, min_row=1, max_row=last_person_row)
+                                labels = Reference(summary_ws, min_col=name_col, min_row=2, max_row=last_person_row)
+                                pie.add_data(data, titles_from_data=True)
+                                pie.set_categories(labels)
+                                pie.dataLabels = DataLabelList()
+                                pie.dataLabels.showPercent = True
+                                pie.dataLabels.showLeaderLines = True
+                                pie.dataLabels.showCatName = True
+
+                                points = []
+                                for point_idx, row_idx in enumerate(range(2, last_person_row + 1)):
+                                    person_name = summary_ws.cell(row_idx, name_col).value
+                                    rgb = _excel_rgb(get_name_color(person_name)) or "8B5CF6"
+                                    point = DataPoint(idx=point_idx)
+                                    point.graphicalProperties = GraphicalProperties(solidFill=rgb)
+                                    points.append(point)
+                                if points and pie.series:
+                                    pie.series[0].data_points = points
+                                summary_ws.add_chart(pie, f"A{summary_ws.max_row + 3}")
+
                         processed_data = output.getvalue()
                         if not processed_data:
                             raise ValueError("Excel file generation returned empty data")
