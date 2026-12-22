@@ -3259,15 +3259,21 @@ with st.sidebar:
 
         if st.session_state.get("logged_in", False):
 
-            st.markdown("### 📌 Navigation")
+            st.markdown("### 📌 NAVIGATION")
 
             _nav_original_options = [
                 "Smart Home", "Add Tiffin Entry", "LogSync", "Tiffin Records",
                 "EXPENSES", "Settlement", "Update Payment Status", "Export Data", "Settings"
             ]
+            # Display every navigation label in CAPITAL LETTERS while keeping
+            # the original internal names unchanged for page routing.
+            _nav_display_to_original = {
+                _translate_ui_value(label).upper(): label
+                for label in _nav_original_options
+            }
             menu = option_menu(
                 menu_title=None,
-                options=[_translate_ui_value(label) for label in _nav_original_options],
+                options=list(_nav_display_to_original.keys()),
 
 icons=[
     "house-heart",
@@ -3300,8 +3306,8 @@ icons=[
                     },
                 },
             )
-            # Keep internal routing names stable even when the sidebar is translated.
-            menu = next((label for label in _nav_original_options if _translate_ui_value(label) == menu), menu)
+            # Convert the uppercase display label back to its stable internal route.
+            menu = _nav_display_to_original.get(menu, menu)
             # The sidebar is rendered at module level; persist its choice for app() routing.
             st.session_state["active_menu"] = menu
 
@@ -6790,6 +6796,9 @@ def app():
                                 chart.width = 14
                                 chart.varyColors = True
                                 chart.firstSliceAng = 270
+                                # Excel otherwise ignores chart data in hidden AA:AB columns.
+                                # Keep the helper columns hidden but explicitly plot hidden cells.
+                                chart.visible_cells_only = False
 
                                 data = Reference(
                                     ws, min_col=helper_value_col,
