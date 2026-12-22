@@ -5216,6 +5216,49 @@ def premium_dashboard_page():
     _smart_card(q2, "TIFFIN PENDING", f"₹{pend_amt:,.0f}", "unpaid this cycle")
     _smart_card(q3, "EXPENSE SETTLEMENT", f"₹{_owed_total:,.0f}", _settle_note)
 
+    # Daily verification: make missing entries and recorded quantities obvious.
+    st.markdown("### 🔎 Daily Tiffin Verification")
+    _daily_rows = []
+    _today_names = set(today_rows["name"].astype(str).str.upper().str.strip()) if not today_rows.empty else set()
+    for _user in users:
+        _urows = today_rows[today_rows["name"].astype(str).str.upper().str.strip() == _user] if not today_rows.empty else pd.DataFrame()
+        _qty = float(pd.to_numeric(_urows["quantity"], errors="coerce").fillna(0).sum()) if not _urows.empty else 0
+        _daily_rows.append({
+            "Name": _user,
+            "Today's Tiffin": f"{_qty:g}" if _user in _today_names else "—",
+            "Today's Amount": f"₹{float(pd.to_numeric(_urows['amount'], errors='coerce').fillna(0).sum()):,.2f}" if not _urows.empty else "₹0.00",
+            "Entry Check": "RECORDED" if _user in _today_names else "MISSING",
+        })
+    _daily_check_df = pd.DataFrame(_daily_rows)
+    _recorded_count = len(_today_names.intersection(set(users)))
+    _missing_count = max(0, len(users) - _recorded_count)
+    _vc1, _vc2, _vc3 = st.columns(3)
+    _vc1.metric("Users", len(users))
+    _vc2.metric("Recorded", _recorded_count)
+    _vc3.metric("Missing entries", _missing_count)
+    if _missing_count:
+        st.warning(f"{_missing_count} user(s) have not entered today's tiffin. Check the MISSING rows below.")
+    else:
+        st.success("All active users have a tiffin entry for today.")
+    st.dataframe(_daily_check_df, use_container_width=True, hide_index=True)
+
+    st.markdown("### 🧾 Expense Verification — Current Cycle")
+    _expense_count = len(expenses_cycle) if not expenses_cycle.empty else 0
+    _expense_paid = sum(1 for _, _e in expenses_cycle.iterrows() if str(_e.get("payer", "")).strip()) if not expenses_cycle.empty else 0
+    _ec1, _ec2, _ec3 = st.columns(3)
+    _ec1.metric("Expense entries", _expense_count)
+    _ec2.metric("Total recorded", f"₹{expense_total:,.2f}")
+    _ec3.metric("Bills with payer", _expense_paid)
+    if not expenses_cycle.empty:
+        _expense_verify = expenses_cycle[["date", "product_name", "place_name", "total_amount", "payer", "share"]].copy()
+        _expense_verify["date"] = pd.to_datetime(_expense_verify["date"], errors="coerce").dt.strftime("%d-%m-%Y")
+        _expense_verify["total_amount"] = _expense_verify["total_amount"].map(lambda _v: f"₹{float(_v):,.2f}")
+        _expense_verify["share"] = _expense_verify["share"].map(lambda _v: f"₹{float(_v):,.2f}")
+        _expense_verify.columns = ["Date", "Expense", "Place / Note", "Total Bill", "Paid By", "Per Person"]
+        st.dataframe(_expense_verify, use_container_width=True, hide_index=True)
+    else:
+        st.info("No shared expenses recorded in this billing cycle.")
+
     st.markdown("### 👥 Individual Monthly Snapshot")
     users = _active_names()
     try:
@@ -5316,44 +5359,55 @@ def premium_dashboard_page():
 def smart_expense_page():
     _ensure_smart_tables()
     users = _active_names()
-    st.markdown("### 💳 Smart Expense")
-    st.caption(
-        "Enter one expense. If the payer was NOT part of it (e.g. you paid for Dhrumil's perfume), "
-        "remove the payer from 'Who was involved?' - it is still counted only once."
-    )
+    st.markdown("### 💳 Add Shared Expense")
+    st.caption("Record one shared bill. The app divides the total equally among the people selected below and tracks who paid.")
 
     _flash = st.session_state.pop("_exp_flash", None)
     if _flash:
         getattr(st, _flash[0])(_flash[1])
 
+    st.markdown("#### 1. Bill details")
     c1, c2 = st.columns(2)
     with c1:
-        expense_date = st.date_input("Date", datetime.date.today(), key="smart_exp_date")
-        product = st.text_input("What was it?", placeholder="Dinner, movie, perfume...", key="smart_exp_product")
+        expense_date = st.date_input("Expense date", datetime.date.today(), key="smart_exp_date")
+        product = st.text_input("Expense name / item", placeholder="Dinner, travel, groceries...", key="smart_exp_product")
     with c2:
-        place = st.text_input("Place / Note", placeholder="Restaurant / location", key="smart_exp_place")
-        total = st.number_input("Total Amount (₹)", min_value=0.0, step=10.0, key="smart_exp_total")
+        place = st.text_input("Place / short note (optional)", placeholder="Restaurant or location", key="smart_exp_place")
+        total = st.number_input("Total bill amount (₹)", min_value=0.0, step=10.0, format="%.2f", key="smart_exp_total")
 
-    payer = st.selectbox("Who paid?", users, key="smart_exp_payer")
-    participants = st.multiselect("Who was involved? (who the expense is for)", users, default=users, key="smart_exp_participants")
+    st.markdown("#### 2. Payment and people")
+    payer = st.selectbox("Who paid the full bill?", users, key="smart_exp_payer")
+    participants = st.multiselect(
+        "Who should share this expense?", users, default=users,
+        help="Select only the people this expense is for. The payer can be excluded if they paid on someone else's behalf.",
+        key="smart_exp_participants"
+    )
 
     if not participants:
-        st.warning("Select at least one person who was involved.")
+        st.warning("Choose at least one person under ‘Who should share this expense?’")
         return
     if total <= 0:
-        st.info("Enter the total amount.")
+        st.info("Enter the bill amount to see the split preview.")
         return
 
-    share = round(total / len(participants), 2)
-    if payer in participants:
-        who = f"paid by <b>{payer}</b>"
-    else:
-        who = f"paid by <b>{payer}</b> for <b>{', '.join(participants)}</b> (payer not involved)"
-    st.markdown(f"""
-    <div class="expense-preview">
-      <b>₹{total:,.2f}</b> total • <b>₹{share:,.2f}</b> each • {who}
-    </div>
-    """, unsafe_allow_html=True)
+    share = round(float(total) / len(participants), 2)
+    st.markdown("#### 3. Review before saving")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total bill", f"₹{total:,.2f}")
+    m2.metric("People sharing", str(len(participants)))
+    m3.metric("Each person's share", f"₹{share:,.2f}")
+    st.caption(f"Paid by: **{payer}** · Split among: **{', '.join(participants)}**")
+
+    preview_rows = []
+    for name in users:
+        involved = name in participants
+        preview_rows.append({
+            "Person": name,
+            "Included in split": "Yes" if involved else "No",
+            "Share to pay": f"₹{share:,.2f}" if involved else "₹0.00",
+            "Payment status": "PAID (payer)" if name == payer else ("PENDING" if involved else "NOT INVOLVED"),
+        })
+    st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
 
     product_final = (product or "").strip() or "Shared Expense"
     place_final = (place or "").strip()
@@ -5363,11 +5417,10 @@ def smart_expense_page():
     )
     already_saved = st.session_state.get("_exp_saved_sig") == signature
     if already_saved:
-        st.info("🔒 This exact expense is already saved. Change any detail to add another one.")
+        st.info("This exact expense is already saved. Change a detail to enter a different expense.")
 
-    if st.button("➕ Save Expense", type="primary", use_container_width=True,
+    if st.button("✅ Confirm and Save Expense", type="primary", use_container_width=True,
                  disabled=already_saved, key="smart_exp_save"):
-        # Lock BEFORE inserting so a double click can never insert twice.
         st.session_state["_exp_saved_sig"] = signature
         conn = get_db()
         cur = conn.cursor()
@@ -5384,12 +5437,12 @@ def smart_expense_page():
             if cur.fetchone():
                 conn.rollback()
                 st.session_state["_exp_flash"] = (
-                    "warning", "⚠️ Same expense (date, item, place, amount) already exists - not saved again.")
+                    "warning", "The same expense (date, item, place and amount) already exists. It was not added again.")
             else:
                 for name in users:
                     involved = name in participants
                     if name == payer:
-                        status = "PAID"                     # payer is always recorded, even if not involved
+                        status = "PAID"
                         amount = share if involved else 0
                     elif involved:
                         status = "PENDING"
@@ -5405,7 +5458,7 @@ def smart_expense_page():
                 conn.commit()
                 clear_data_caches()
                 st.session_state["_exp_flash"] = (
-                    "success", f"✅ Expense saved. Each involved person's share: ₹{share:,.2f}")
+                    "success", f"Expense saved. Total ₹{total:,.2f}; {len(participants)} people; share ₹{share:,.2f} each.")
             ok = True
         except Exception as e:
             conn.rollback()
@@ -6477,9 +6530,19 @@ def app():
                     )
                 )
 
+                # Always resolve the current billing rate inside Export Data.
+                # This page can be opened directly, so it must not depend on a
+                # variable initialized by another page or an earlier rerun.
+                try:
+                    tiffin_rate, _export_roti_rate = get_billing_rates()
+                    tiffin_rate = float(tiffin_rate)
+                except Exception:
+                    tiffin_rate = 90.0
+                    st.warning("Could not load the saved tiffin rate. Export is using the default rate ₹90; check Settings when the database is available.")
+
                 # ✅ Proper Tiffin Amount
                 summary_df["total_tiffin_amount"] = (
-                        pd.to_numeric(summary_df["total_tiffin"], errors="coerce") * tiffin_rate
+                    pd.to_numeric(summary_df["total_tiffin"], errors="coerce").fillna(0) * tiffin_rate
                 )
 
                 # ✅ Sub Total
@@ -6585,194 +6648,131 @@ def app():
                 # =====================================================
 
                 if not filtered_df.empty:
+                    # Build a dependable .xlsx file using openpyxl. This avoids
+                    # failures on Streamlit hosting where xlsxwriter may not be installed.
+                    try:
+                        output = BytesIO()
+                        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+                            # Main records sheet
+                            filtered_df.to_excel(writer, index=False, sheet_name="Tiffin Records")
+                            # Summary sheet (keep values numeric for Excel calculations)
+                            excel_summary = summary_df.copy()
+                            for _col in excel_summary.columns[1:]:
+                                excel_summary[_col] = pd.to_numeric(excel_summary[_col], errors="coerce").fillna(0)
+                            excel_summary.to_excel(writer, index=False, sheet_name="Summary")
 
-                    output = BytesIO()
+                            wb = writer.book
+                            from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+                            from openpyxl.utils import get_column_letter
 
-                    with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
+                            header_fill = PatternFill("solid", fgColor="E8EEF7")
+                            total_fill = PatternFill("solid", fgColor="EDE9FE")
+                            thin = Side(style="thin", color="D1D5DB")
+                            cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-                        # ✅ Main Data
-                        filtered_df.to_excel(writer, index=False, sheet_name="Tiffin Records")
+                            for ws in wb.worksheets:
+                                ws.freeze_panes = "A2"
+                                ws.auto_filter.ref = ws.dimensions
+                                for cell in ws[1]:
+                                    cell.font = Font(bold=True, color="1F2937")
+                                    cell.fill = header_fill
+                                    cell.border = cell_border
+                                    cell.alignment = Alignment(vertical="center")
+                                for col_cells in ws.columns:
+                                    col_idx = col_cells[0].column
+                                    max_len = max((len(str(c.value)) if c.value is not None else 0) for c in col_cells)
+                                    ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 3, 12), 34)
+                                ws.sheet_view.showGridLines = False
 
-                        workbook = writer.book
-                        worksheet = writer.sheets["Tiffin Records"]
+                            # Highlight TOTAL row in Summary
+                            summary_ws = wb["Summary"]
+                            for row in summary_ws.iter_rows(min_row=2):
+                                if str(row[0].value).strip().upper() == "TOTAL":
+                                    for cell in row:
+                                        cell.font = Font(bold=True, color="6B21A8")
+                                        cell.fill = total_fill
+                                        cell.border = cell_border
 
-                        # ---------- Formats ----------
+                            # Match the app table's font colors in Excel using the same
+                            # lookup functions (including user-saved name colors).
+                            def _excel_rgb(value):
+                                if value is None:
+                                    return None
+                                color_text = str(value).strip().lstrip("#")
+                                if len(color_text) == 3:
+                                    color_text = "".join(ch * 2 for ch in color_text)
+                                if len(color_text) == 8:
+                                    color_text = color_text[-6:]
+                                if len(color_text) == 6:
+                                    try:
+                                        int(color_text, 16)
+                                        return color_text.upper()
+                                    except ValueError:
+                                        return None
+                                return None
 
-                        bold_format = workbook.add_format({
-                            'bold': True,
-                            'border': 1
-                        })
+                            def _apply_matching_table_colors(ws):
+                                header_map = {
+                                    str(c.value).strip().lower(): c.column
+                                    for c in ws[1] if c.value is not None
+                                }
+                                color_columns = {
+                                    "name": get_name_color,
+                                    "payment_status": get_payment_color,
+                                    "shift": get_shift_color,
+                                    "day": get_day_color,
+                                }
+                                for column_name, color_getter in color_columns.items():
+                                    col_idx = header_map.get(column_name)
+                                    if not col_idx:
+                                        continue
+                                    for row_idx in range(2, ws.max_row + 1):
+                                        cell = ws.cell(row_idx, col_idx)
+                                        rgb = _excel_rgb(color_getter(cell.value))
+                                        if rgb:
+                                            cell.font = Font(
+                                                name=cell.font.name or "Calibri",
+                                                size=cell.font.sz or 11,
+                                                bold=True,
+                                                italic=cell.font.italic,
+                                                color=rgb
+                                            )
+                                        elif column_name == "name":
+                                            cell.font = Font(
+                                                name=cell.font.name or "Calibri",
+                                                size=cell.font.sz or 11,
+                                                bold=True,
+                                                color="1F2937"
+                                            )
 
-                        total_format = workbook.add_format({
-                            'bold': True,
-                            'font_color': '#9929EA',
-                            'border': 1
-                        })
+                            for _ws in wb.worksheets:
+                                _apply_matching_table_colors(_ws)
 
-                        # ---------- Write Summary Table ----------
+                            # Keep TOTAL row visually prominent after applying column colors.
+                            summary_ws = wb["Summary"]
+                            for row in summary_ws.iter_rows(min_row=2):
+                                if str(row[0].value).strip().upper() == "TOTAL":
+                                    for cell in row:
+                                        cell.font = Font(bold=True, color="6B21A8")
+                                        cell.fill = total_fill
+                                        cell.border = cell_border
 
-                        start_row = len(filtered_df) + 4
+                        processed_data = output.getvalue()
+                        if not processed_data:
+                            raise ValueError("Excel file generation returned empty data")
 
-                        worksheet.write(start_row, 0, "SUMMARY TABLE", bold_format)
+                        st.download_button(
+                            label="⬇️ Download Excel",
+                            data=processed_data,
+                            file_name=f"LUNCHLOGIX_Tiffin_Records_{from_date}_to_{to_date}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="download_tiffin_excel",
+                            use_container_width=True
+                        )
+                    except Exception as excel_error:
+                        st.error(f"Excel file could not be generated: {excel_error}")
+                        st.info("Please check that openpyxl is installed: add openpyxl to requirements.txt.")
 
-                        # Header
-                        for col_num, value in enumerate(summary_df.columns.values):
-                            worksheet.write(start_row + 1, col_num, value, bold_format)
-
-                        # Data
-                        for row_num, row_data in enumerate(summary_df.values):
-
-                            for col_num, cell_data in enumerate(row_data):
-
-                                if str(row_data[0]).upper() == "TOTAL":
-                                    worksheet.write(
-                                        start_row + 2 + row_num,
-                                        col_num,
-                                        cell_data,
-                                        total_format
-                                    )
-                                else:
-                                    worksheet.write(
-                                        start_row + 2 + row_num,
-                                        col_num,
-                                        cell_data
-                                    )
-
-                        # ---------- Main Table Name Coloring ----------
-
-                        name_col_idx = filtered_df.columns.get_loc("name")
-
-                        for row_num, val in enumerate(filtered_df['name'], start=1):
-
-                            color = get_name_color(val)
-
-                            if color:
-                                cell_format = workbook.add_format({
-                                    'font_color': color,
-                                    'bold': True
-                                })
-
-                                worksheet.write(row_num, name_col_idx, val, cell_format)
-
-                        # ---------- Payment Status Coloring ----------
-
-                        payment_col_idx = filtered_df.columns.get_loc("payment_status")
-
-                        for row_num, val in enumerate(filtered_df['payment_status'], start=1):
-
-                            color = get_payment_color(val)
-
-                            if color:
-                                cell_format = workbook.add_format({
-                                    'font_color': color,
-                                    'bold': True
-
-                                })
-
-                                worksheet.write(row_num, payment_col_idx, val, cell_format)
-
-                        # ---------- Shift Coloring ----------
-
-                        if 'shift' in filtered_df.columns:
-
-                            shift_col_idx = filtered_df.columns.get_loc("shift")
-
-                            for row_num, val in enumerate(filtered_df['shift'], start=1):
-
-                                color = get_shift_color(val)
-
-                                if color:
-                                    cell_format = workbook.add_format({
-                                        'font_color': color,
-                                        'bold': True
-
-                                    })
-
-                                    worksheet.write(row_num, shift_col_idx, val, cell_format)
-
-                        # ---------- Day Coloring ----------
-
-                        if 'day' in filtered_df.columns:
-
-                            day_col_idx = filtered_df.columns.get_loc("day")
-
-                            for row_num, val in enumerate(filtered_df['day'], start=1):
-
-                                color = get_day_color(val)
-
-                                if color:
-                                    cell_format = workbook.add_format({
-                                        'font_color': color,
-                                        'bold': True
-                                    })
-
-                                    worksheet.write(
-                                        row_num,
-                                        day_col_idx,
-                                        val,
-                                        cell_format
-                                    )
-
-                        # ---------- Summary sheet + Pie chart (Tiffin orders by user) ----------
-                        num_df = summary_df.copy()
-                        for _c in num_df.columns[1:]:
-                            num_df[_c] = pd.to_numeric(num_df[_c], errors="coerce").fillna(0)
-
-                        summary_ws = workbook.add_worksheet("Summary")
-                        writer.sheets["Summary"] = summary_ws
-                        head_fmt = workbook.add_format({'bold': True, 'border': 1, 'bg_color': '#E5E7EB'})
-                        for ci, colname in enumerate(num_df.columns):
-                            summary_ws.write(0, ci, colname, head_fmt)
-                        for ri, rowvals in enumerate(num_df.values.tolist(), start=1):
-                            is_total = str(rowvals[0]).upper() == "TOTAL"
-                            for ci, v in enumerate(rowvals):
-                                v = str(v) if ci == 0 else float(v)
-                                if is_total:
-                                    summary_ws.write(ri, ci, v, total_format)
-                                else:
-                                    summary_ws.write(ri, ci, v)
-                        summary_ws.set_column(0, len(num_df.columns) - 1, 20)
-
-                        n_people = len(num_df) - 1  # last row is TOTAL
-                        if n_people > 0:
-                            pie_colors = []
-                            for _n in num_df["Name"].iloc[:n_people]:
-                                _c = get_name_color(_n)
-                                pie_colors.append(_c if _c and str(_c).startswith("#") else "#8B5CF6")
-
-                            def _make_pie():
-                                pie = workbook.add_chart({'type': 'pie'})
-                                pie.add_series({
-                                    'name': 'Tiffin Orders by User',
-                                    'categories': ['Summary', 1, 0, n_people, 0],
-                                    'values': ['Summary', 1, 1, n_people, 1],
-                                    'data_labels': {'percentage': True, 'category': True},
-                                    'points': [{'fill': {'color': c}} for c in pie_colors],
-                                })
-                                pie.set_title({'name': 'Tiffin Orders by User'})
-                                pie.set_size({'width': 480, 'height': 320})
-                                return pie
-
-                            summary_ws.insert_chart(len(num_df) + 3, 0, _make_pie())
-                            worksheet.insert_chart(1, len(filtered_df.columns) + 1, _make_pie())
-
-                        # ✅ Auto column width
-                        for i, col in enumerate(filtered_df.columns):
-                            column_len = max(
-                                filtered_df[col].astype(str).map(len).max(),
-                                len(col)
-                            ) + 5
-
-                            worksheet.set_column(i, i, column_len)
-
-                    processed_data = output.getvalue()
-
-                    st.download_button(
-                        label="⬇️ Download Excel",
-                        data=processed_data,
-                        file_name=f"I_MANMEET__'s_Tiffin_Records_{from_date}_to_{to_date}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    )
                 # -------------------- Delete --------------------
 
     elif menu == "Settings":
