@@ -6648,173 +6648,151 @@ def app():
                 # =====================================================
 
                 if not filtered_df.empty:
-                    # Build a dependable .xlsx file using openpyxl. This avoids
-                    # failures on Streamlit hosting where xlsxwriter may not be installed.
+                    # Export everything to ONE worksheet: records, summary table and pie chart.
                     try:
                         output = BytesIO()
                         with pd.ExcelWriter(output, engine="openpyxl") as writer:
-                            # Main records sheet
                             filtered_df.to_excel(writer, index=False, sheet_name="Tiffin Records")
-                            # Summary sheet (keep values numeric for Excel calculations)
-                            excel_summary = summary_df.copy()
-                            for _col in excel_summary.columns[1:]:
-                                excel_summary[_col] = pd.to_numeric(excel_summary[_col], errors="coerce").fillna(0)
-                            excel_summary.to_excel(writer, index=False, sheet_name="Summary")
-
                             wb = writer.book
+                            ws = writer.sheets["Tiffin Records"]
                             from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
                             from openpyxl.utils import get_column_letter
+                            from openpyxl.chart import PieChart, Reference
+                            from openpyxl.chart.label import DataLabelList
+                            from openpyxl.chart.series import DataPoint
+                            from openpyxl.chart.shapes import GraphicalProperties
 
                             header_fill = PatternFill("solid", fgColor="E8EEF7")
                             total_fill = PatternFill("solid", fgColor="EDE9FE")
                             thin = Side(style="thin", color="D1D5DB")
                             cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-                            for ws in wb.worksheets:
-                                ws.freeze_panes = "A2"
-                                ws.auto_filter.ref = ws.dimensions
-                                for cell in ws[1]:
-                                    cell.font = Font(bold=True, color="1F2937")
-                                    cell.fill = header_fill
+                            def _excel_rgb(value):
+                                if not value:
+                                    return None
+                                value = str(value).strip().lstrip("#")
+                                if len(value) == 3:
+                                    value = "".join(ch * 2 for ch in value)
+                                if len(value) == 8:
+                                    value = value[-6:]
+                                try:
+                                    return value.upper() if len(value) == 6 and int(value, 16) >= 0 else None
+                                except ValueError:
+                                    return None
+
+                            # Main records table styling and app-matching font colors.
+                            ws.freeze_panes = "A2"
+                            ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+                            ws.sheet_view.showGridLines = False
+                            for cell in ws[1]:
+                                cell.font = Font(bold=True, color="1F2937")
+                                cell.fill = header_fill
+                                cell.border = cell_border
+                                cell.alignment = Alignment(vertical="center", horizontal="center")
+                            main_headers = {str(c.value).strip().lower(): c.column for c in ws[1] if c.value is not None}
+                            color_getters = {"name": get_name_color, "payment_status": get_payment_color,
+                                             "shift": get_shift_color, "day": get_day_color}
+                            for key, getter in color_getters.items():
+                                col = main_headers.get(key)
+                                if col:
+                                    for r in range(2, ws.max_row + 1):
+                                        cell = ws.cell(r, col)
+                                        rgb = _excel_rgb(getter(cell.value))
+                                        if rgb:
+                                            cell.font = Font(bold=True, color=rgb)
+
+                            # Summary table directly below the records on this SAME sheet.
+                            title_row = ws.max_row + 3
+                            ws.cell(title_row, 1, "SUMMARY TABLE")
+                            ws.cell(title_row, 1).font = Font(bold=True, size=14, color="1F2937")
+                            summary_headers = list(summary_df.columns)
+                            header_row = title_row + 1
+                            for ci, header in enumerate(summary_headers, start=1):
+                                cell = ws.cell(header_row, ci, str(header))
+                                cell.font = Font(bold=True, color="1F2937")
+                                cell.fill = header_fill
+                                cell.border = cell_border
+                                cell.alignment = Alignment(horizontal="center", vertical="center")
+
+                            summary_data_start = header_row + 1
+                            for ri, values in enumerate(summary_df.itertuples(index=False, name=None), start=summary_data_start):
+                                is_total = str(values[0]).strip().upper() == "TOTAL"
+                                for ci, value in enumerate(values, start=1):
+                                    if ci > 1:
+                                        try:
+                                            value = float(str(value).replace(",", ""))
+                                        except (TypeError, ValueError):
+                                            pass
+                                    cell = ws.cell(ri, ci, value)
                                     cell.border = cell_border
                                     cell.alignment = Alignment(vertical="center")
-                                for col_cells in ws.columns:
-                                    col_idx = col_cells[0].column
-                                    max_len = max((len(str(c.value)) if c.value is not None else 0) for c in col_cells)
-                                    ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 3, 12), 34)
-                                ws.sheet_view.showGridLines = False
-
-                            # Highlight TOTAL row in Summary
-                            summary_ws = wb["Summary"]
-                            for row in summary_ws.iter_rows(min_row=2):
-                                if str(row[0].value).strip().upper() == "TOTAL":
-                                    for cell in row:
+                                    if is_total:
                                         cell.font = Font(bold=True, color="6B21A8")
                                         cell.fill = total_fill
-                                        cell.border = cell_border
+                                    elif ci == 1:
+                                        rgb = _excel_rgb(get_name_color(value))
+                                        cell.font = Font(bold=True, color=rgb or "1F2937")
 
-                            # Match the app table's font colors in Excel using the same
-                            # lookup functions (including user-saved name colors).
-                            def _excel_rgb(value):
-                                if value is None:
-                                    return None
-                                color_text = str(value).strip().lstrip("#")
-                                if len(color_text) == 3:
-                                    color_text = "".join(ch * 2 for ch in color_text)
-                                if len(color_text) == 8:
-                                    color_text = color_text[-6:]
-                                if len(color_text) == 6:
-                                    try:
-                                        int(color_text, 16)
-                                        return color_text.upper()
-                                    except ValueError:
-                                        return None
-                                return None
-
-                            def _apply_matching_table_colors(ws):
-                                header_map = {
-                                    str(c.value).strip().lower(): c.column
-                                    for c in ws[1] if c.value is not None
-                                }
-                                color_columns = {
-                                    "name": get_name_color,
-                                    "payment_status": get_payment_color,
-                                    "shift": get_shift_color,
-                                    "day": get_day_color,
-                                }
-                                for column_name, color_getter in color_columns.items():
-                                    col_idx = header_map.get(column_name)
-                                    if not col_idx:
-                                        continue
-                                    for row_idx in range(2, ws.max_row + 1):
-                                        cell = ws.cell(row_idx, col_idx)
-                                        rgb = _excel_rgb(color_getter(cell.value))
-                                        if rgb:
-                                            cell.font = Font(
-                                                name=cell.font.name or "Calibri",
-                                                size=cell.font.sz or 11,
-                                                bold=True,
-                                                italic=cell.font.italic,
-                                                color=rgb
-                                            )
-                                        elif column_name == "name":
-                                            cell.font = Font(
-                                                name=cell.font.name or "Calibri",
-                                                size=cell.font.sz or 11,
-                                                bold=True,
-                                                color="1F2937"
-                                            )
-
-                            for _ws in wb.worksheets:
-                                _apply_matching_table_colors(_ws)
-
-                            # Keep TOTAL row visually prominent after applying column colors.
-                            summary_ws = wb["Summary"]
-                            for row in summary_ws.iter_rows(min_row=2):
-                                if str(row[0].value).strip().upper() == "TOTAL":
-                                    for cell in row:
-                                        cell.font = Font(bold=True, color="6B21A8")
-                                        cell.fill = total_fill
-                                        cell.border = cell_border
-
-                            # Professional Summary table styling: apply the same per-person
-                            # name font colors as the Streamlit summary table, plus borders
-                            # and readable alignment to every summary cell.
-                            for row in summary_ws.iter_rows(min_row=1):
-                                for cell in row:
-                                    cell.border = cell_border
-                                    cell.alignment = Alignment(vertical="center", horizontal="left")
-                            summary_ws.row_dimensions[1].height = 24
-                            for row_idx in range(2, summary_ws.max_row + 1):
-                                summary_ws.row_dimensions[row_idx].height = 21
-
-                            # Add a real Excel pie chart (round/circular), using the same
-                            # individual name colors as the app. Exclude the TOTAL row.
-                            from openpyxl.chart import PieChart, Reference
-                            from openpyxl.chart.label import DataLabelList
-                            from openpyxl.chart.series import DataPoint
-                            from openpyxl.chart.shapes import GraphicalProperties
-
-                            name_col = next((c.column for c in summary_ws[1]
-                                             if str(c.value).strip().lower() == "name"), None)
-                            tiffin_col = next((c.column for c in summary_ws[1]
-                                               if str(c.value).strip().lower() in ("total tiffin", "total_tiffin")), None)
-                            total_row_idx = next((r for r in range(2, summary_ws.max_row + 1)
-                                                  if str(summary_ws.cell(r, name_col).value).strip().upper() == "TOTAL"),
-                                                 summary_ws.max_row + 1) if name_col else summary_ws.max_row + 1
-                            last_person_row = total_row_idx - 1
-
-                            if name_col and tiffin_col and last_person_row >= 2:
-                                pie = PieChart()
-                                pie.title = "Tiffin Orders by User"
-                                pie.style = 10
-                                pie.height = 10
-                                pie.width = 16
-                                pie.varyColors = True
-                                data = Reference(summary_ws, min_col=tiffin_col, min_row=1, max_row=last_person_row)
-                                labels = Reference(summary_ws, min_col=name_col, min_row=2, max_row=last_person_row)
-                                pie.add_data(data, titles_from_data=True)
-                                pie.set_categories(labels)
-                                pie.dataLabels = DataLabelList()
-                                pie.dataLabels.showPercent = True
-                                pie.dataLabels.showLeaderLines = True
-                                pie.dataLabels.showCatName = True
-
+                            # Circular pie chart sourced from the embedded summary rows.
+                            name_col = 1
+                            tiffin_col = next((i + 1 for i, h in enumerate(summary_headers)
+                                               if str(h).strip().lower() in ("total tiffin", "total_tiffin")), None)
+                            total_row = next((r for r in range(summary_data_start, summary_data_start + len(summary_df))
+                                              if str(ws.cell(r, name_col).value).strip().upper() == "TOTAL"),
+                                             summary_data_start + len(summary_df))
+                            person_rows = [r for r in range(summary_data_start, total_row)
+                                           if tiffin_col and isinstance(ws.cell(r, tiffin_col).value, (int, float))
+                                           and ws.cell(r, tiffin_col).value > 0]
+                            if tiffin_col and person_rows:
+                                # Build contiguous chart source cells, skipping zero-count people.
+                                chart_start = total_row + 2
+                                ws.cell(chart_start, 1, "Chart Data")
+                                ws.cell(chart_start, 1).font = Font(bold=True, color="64748B")
+                                ws.cell(chart_start + 1, 1, "Name")
+                                ws.cell(chart_start + 1, 2, "Tiffin")
+                                for idx, source_row in enumerate(person_rows, start=chart_start + 2):
+                                    ws.cell(idx, 1, ws.cell(source_row, name_col).value)
+                                    ws.cell(idx, 2, ws.cell(source_row, tiffin_col).value)
+                                chart = PieChart()
+                                chart.title = "Tiffin Orders by User"
+                                chart.style = 10
+                                chart.height = 10
+                                chart.width = 16
+                                chart.varyColors = True
+                                data = Reference(ws, min_col=2, min_row=chart_start + 1,
+                                                 max_row=chart_start + 1 + len(person_rows))
+                                labels = Reference(ws, min_col=1, min_row=chart_start + 2,
+                                                   max_row=chart_start + 1 + len(person_rows))
+                                chart.add_data(data, titles_from_data=True)
+                                chart.set_categories(labels)
+                                chart.dataLabels = DataLabelList()
+                                chart.dataLabels.showPercent = True
+                                chart.dataLabels.showCatName = True
+                                chart.dataLabels.showLeaderLines = True
                                 points = []
-                                for point_idx, row_idx in enumerate(range(2, last_person_row + 1)):
-                                    person_name = summary_ws.cell(row_idx, name_col).value
-                                    rgb = _excel_rgb(get_name_color(person_name)) or "8B5CF6"
-                                    point = DataPoint(idx=point_idx)
+                                for idx, source_row in enumerate(person_rows):
+                                    person = ws.cell(source_row, name_col).value
+                                    rgb = _excel_rgb(get_name_color(person)) or "8B5CF6"
+                                    point = DataPoint(idx=idx)
                                     point.graphicalProperties = GraphicalProperties(solidFill=rgb)
                                     points.append(point)
-                                if points and pie.series:
-                                    pie.series[0].data_points = points
-                                summary_ws.add_chart(pie, f"A{summary_ws.max_row + 3}")
+                                if chart.series:
+                                    chart.series[0].data_points = points
+                                ws.add_chart(chart, f"H{title_row}")
+                                # Keep helper data available for chart calculations but out of sight.
+                                ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 12, 18)
+
+                            # Fit columns to content without making them excessively wide.
+                            for col_cells in ws.columns:
+                                col_idx = col_cells[0].column
+                                max_len = max((len(str(c.value)) if c.value is not None else 0) for c in col_cells)
+                                ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 3, 12), 34)
+                            ws.row_dimensions[1].height = 24
+                            ws.row_dimensions[header_row].height = 24
 
                         processed_data = output.getvalue()
                         if not processed_data:
                             raise ValueError("Excel file generation returned empty data")
-
                         st.download_button(
                             label="⬇️ Download Excel",
                             data=processed_data,
