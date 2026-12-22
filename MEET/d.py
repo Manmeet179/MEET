@@ -6648,194 +6648,83 @@ def app():
                 # =====================================================
 
                 if not filtered_df.empty:
+                    # Build a dependable .xlsx file using openpyxl. This avoids
+                    # failures on Streamlit hosting where xlsxwriter may not be installed.
+                    try:
+                        output = BytesIO()
+                        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+                            # Main records sheet
+                            filtered_df.to_excel(writer, index=False, sheet_name="Tiffin Records")
+                            # Summary sheet (keep values numeric for Excel calculations)
+                            excel_summary = summary_df.copy()
+                            for _col in excel_summary.columns[1:]:
+                                excel_summary[_col] = pd.to_numeric(excel_summary[_col], errors="coerce").fillna(0)
+                            excel_summary.to_excel(writer, index=False, sheet_name="Summary")
 
-                    output = BytesIO()
+                            wb = writer.book
+                            from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+                            from openpyxl.utils import get_column_letter
 
-                    with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
+                            header_fill = PatternFill("solid", fgColor="E8EEF7")
+                            total_fill = PatternFill("solid", fgColor="EDE9FE")
+                            thin = Side(style="thin", color="D1D5DB")
+                            cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-                        # ✅ Main Data
-                        filtered_df.to_excel(writer, index=False, sheet_name="Tiffin Records")
+                            for ws in wb.worksheets:
+                                ws.freeze_panes = "A2"
+                                ws.auto_filter.ref = ws.dimensions
+                                for cell in ws[1]:
+                                    cell.font = Font(bold=True, color="1F2937")
+                                    cell.fill = header_fill
+                                    cell.border = cell_border
+                                    cell.alignment = Alignment(vertical="center")
+                                for col_cells in ws.columns:
+                                    col_idx = col_cells[0].column
+                                    max_len = max((len(str(c.value)) if c.value is not None else 0) for c in col_cells)
+                                    ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 3, 12), 34)
+                                ws.sheet_view.showGridLines = False
 
-                        workbook = writer.book
-                        worksheet = writer.sheets["Tiffin Records"]
+                            # Highlight TOTAL row in Summary
+                            summary_ws = wb["Summary"]
+                            for row in summary_ws.iter_rows(min_row=2):
+                                if str(row[0].value).strip().upper() == "TOTAL":
+                                    for cell in row:
+                                        cell.font = Font(bold=True, color="6B21A8")
+                                        cell.fill = total_fill
+                                        cell.border = cell_border
 
-                        # ---------- Formats ----------
+                            # Highlight name and payment status where columns exist
+                            records_ws = wb["Tiffin Records"]
+                            header_map = {str(c.value).strip().lower(): c.column for c in records_ws[1]}
+                            name_idx = header_map.get("name")
+                            payment_idx = header_map.get("payment_status")
+                            for row_idx in range(2, records_ws.max_row + 1):
+                                if name_idx:
+                                    records_ws.cell(row_idx, name_idx).font = Font(bold=True)
+                                if payment_idx:
+                                    status_cell = records_ws.cell(row_idx, payment_idx)
+                                    status_text = str(status_cell.value or "").lower()
+                                    if "paid" in status_text:
+                                        status_cell.font = Font(bold=True, color="15803D")
+                                    elif status_text:
+                                        status_cell.font = Font(bold=True, color="B91C1C")
 
-                        bold_format = workbook.add_format({
-                            'bold': True,
-                            'border': 1
-                        })
+                        processed_data = output.getvalue()
+                        if not processed_data:
+                            raise ValueError("Excel file generation returned empty data")
 
-                        total_format = workbook.add_format({
-                            'bold': True,
-                            'font_color': '#9929EA',
-                            'border': 1
-                        })
+                        st.download_button(
+                            label="⬇️ Download Excel",
+                            data=processed_data,
+                            file_name=f"LUNCHLOGIX_Tiffin_Records_{from_date}_to_{to_date}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="download_tiffin_excel",
+                            use_container_width=True
+                        )
+                    except Exception as excel_error:
+                        st.error(f"Excel file could not be generated: {excel_error}")
+                        st.info("Please check that openpyxl is installed: add openpyxl to requirements.txt.")
 
-                        # ---------- Write Summary Table ----------
-
-                        start_row = len(filtered_df) + 4
-
-                        worksheet.write(start_row, 0, "SUMMARY TABLE", bold_format)
-
-                        # Header
-                        for col_num, value in enumerate(summary_df.columns.values):
-                            worksheet.write(start_row + 1, col_num, value, bold_format)
-
-                        # Data
-                        for row_num, row_data in enumerate(summary_df.values):
-
-                            for col_num, cell_data in enumerate(row_data):
-
-                                if str(row_data[0]).upper() == "TOTAL":
-                                    worksheet.write(
-                                        start_row + 2 + row_num,
-                                        col_num,
-                                        cell_data,
-                                        total_format
-                                    )
-                                else:
-                                    worksheet.write(
-                                        start_row + 2 + row_num,
-                                        col_num,
-                                        cell_data
-                                    )
-
-                        # ---------- Main Table Name Coloring ----------
-
-                        name_col_idx = filtered_df.columns.get_loc("name")
-
-                        for row_num, val in enumerate(filtered_df['name'], start=1):
-
-                            color = get_name_color(val)
-
-                            if color:
-                                cell_format = workbook.add_format({
-                                    'font_color': color,
-                                    'bold': True
-                                })
-
-                                worksheet.write(row_num, name_col_idx, val, cell_format)
-
-                        # ---------- Payment Status Coloring ----------
-
-                        payment_col_idx = filtered_df.columns.get_loc("payment_status")
-
-                        for row_num, val in enumerate(filtered_df['payment_status'], start=1):
-
-                            color = get_payment_color(val)
-
-                            if color:
-                                cell_format = workbook.add_format({
-                                    'font_color': color,
-                                    'bold': True
-
-                                })
-
-                                worksheet.write(row_num, payment_col_idx, val, cell_format)
-
-                        # ---------- Shift Coloring ----------
-
-                        if 'shift' in filtered_df.columns:
-
-                            shift_col_idx = filtered_df.columns.get_loc("shift")
-
-                            for row_num, val in enumerate(filtered_df['shift'], start=1):
-
-                                color = get_shift_color(val)
-
-                                if color:
-                                    cell_format = workbook.add_format({
-                                        'font_color': color,
-                                        'bold': True
-
-                                    })
-
-                                    worksheet.write(row_num, shift_col_idx, val, cell_format)
-
-                        # ---------- Day Coloring ----------
-
-                        if 'day' in filtered_df.columns:
-
-                            day_col_idx = filtered_df.columns.get_loc("day")
-
-                            for row_num, val in enumerate(filtered_df['day'], start=1):
-
-                                color = get_day_color(val)
-
-                                if color:
-                                    cell_format = workbook.add_format({
-                                        'font_color': color,
-                                        'bold': True
-                                    })
-
-                                    worksheet.write(
-                                        row_num,
-                                        day_col_idx,
-                                        val,
-                                        cell_format
-                                    )
-
-                        # ---------- Summary sheet + Pie chart (Tiffin orders by user) ----------
-                        num_df = summary_df.copy()
-                        for _c in num_df.columns[1:]:
-                            num_df[_c] = pd.to_numeric(num_df[_c], errors="coerce").fillna(0)
-
-                        summary_ws = workbook.add_worksheet("Summary")
-                        writer.sheets["Summary"] = summary_ws
-                        head_fmt = workbook.add_format({'bold': True, 'border': 1, 'bg_color': '#E5E7EB'})
-                        for ci, colname in enumerate(num_df.columns):
-                            summary_ws.write(0, ci, colname, head_fmt)
-                        for ri, rowvals in enumerate(num_df.values.tolist(), start=1):
-                            is_total = str(rowvals[0]).upper() == "TOTAL"
-                            for ci, v in enumerate(rowvals):
-                                v = str(v) if ci == 0 else float(v)
-                                if is_total:
-                                    summary_ws.write(ri, ci, v, total_format)
-                                else:
-                                    summary_ws.write(ri, ci, v)
-                        summary_ws.set_column(0, len(num_df.columns) - 1, 20)
-
-                        n_people = len(num_df) - 1  # last row is TOTAL
-                        if n_people > 0:
-                            pie_colors = []
-                            for _n in num_df["Name"].iloc[:n_people]:
-                                _c = get_name_color(_n)
-                                pie_colors.append(_c if _c and str(_c).startswith("#") else "#8B5CF6")
-
-                            def _make_pie():
-                                pie = workbook.add_chart({'type': 'pie'})
-                                pie.add_series({
-                                    'name': 'Tiffin Orders by User',
-                                    'categories': ['Summary', 1, 0, n_people, 0],
-                                    'values': ['Summary', 1, 1, n_people, 1],
-                                    'data_labels': {'percentage': True, 'category': True},
-                                    'points': [{'fill': {'color': c}} for c in pie_colors],
-                                })
-                                pie.set_title({'name': 'Tiffin Orders by User'})
-                                pie.set_size({'width': 480, 'height': 320})
-                                return pie
-
-                            summary_ws.insert_chart(len(num_df) + 3, 0, _make_pie())
-                            worksheet.insert_chart(1, len(filtered_df.columns) + 1, _make_pie())
-
-                        # ✅ Auto column width
-                        for i, col in enumerate(filtered_df.columns):
-                            column_len = max(
-                                filtered_df[col].astype(str).map(len).max(),
-                                len(col)
-                            ) + 5
-
-                            worksheet.set_column(i, i, column_len)
-
-                    processed_data = output.getvalue()
-
-                    st.download_button(
-                        label="⬇️ Download Excel",
-                        data=processed_data,
-                        file_name=f"I_MANMEET__'s_Tiffin_Records_{from_date}_to_{to_date}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    )
                 # -------------------- Delete --------------------
 
     elif menu == "Settings":
