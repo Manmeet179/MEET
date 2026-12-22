@@ -11,3 +11,4 @@ extra-streamlit-components
 streamlit-autorefresh
 streamlit-cookies-controller
 streamlit-javascript
+openpyxl
